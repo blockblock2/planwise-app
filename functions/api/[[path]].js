@@ -7,7 +7,10 @@
 const BRAIN = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const BRAIN_FALLBACK = "@cf/meta/llama-3.1-8b-instruct-fast";
 const EARS = "@cf/openai/whisper-large-v3-turbo";
-const VOICE = "@cf/myshell-ai/melotts";
+const VOICE = "@cf/myshell-ai/melotts";           // backup voice
+const VOICE_HQ = "@cf/deepgram/aura-2-en";        // main voice
+const VOICES = ["thalia", "luna", "andromeda", "helena", "asteria", "athena", "apollo", "arcas", "orion", "zeus", "hermes", "draco"];
+const DEFAULT_VOICE = "thalia";
 
 // Only Plany's own pages (and the BananaPeel app window) may spend the free quota.
 const OK_ORIGINS = [/^https:\/\/([a-z0-9-]+\.)?plany-live\.pages\.dev$/, /^https:\/\/blockblock2\.github\.io$/, /^null$/, /^file:\/\//, /^app:\/\//, /^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
@@ -51,6 +54,7 @@ export async function onRequest({ request: req, env }) {
       "Access-Control-Allow-Origin": allowed ? (origin || "*") : "https://blockblock2.github.io",
       "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Expose-Headers": "X-Plany-Voice",
       "Vary": "Origin"
     };
     if (req.method === "OPTIONS") return new Response(null, { headers: cors });
@@ -94,13 +98,20 @@ export async function onRequest({ request: req, env }) {
       }
 
       if (pathname === "/say") {
-        const { text } = await req.json();
+        const { text, voice } = await req.json();
         const t = String(text || "").replace(/<[^>]+>/g, "").slice(0, 600).trim();
         if (!t) return json({ error: "no text" }, 400);
+        const speaker = VOICES.includes(voice) ? voice : DEFAULT_VOICE;
+        // Aura-2 sounds human (natural pacing and breaths). If today's free allowance runs out,
+        // drop to MeloTTS so Plany never goes silent.
+        try {
+          const audio = await env.AI.run(VOICE_HQ, { text: t, speaker, encoding: "mp3" });
+          const bytes = await toBytes(audio);
+          if (bytes.length > 200) return new Response(bytes, { headers: { ...cors, "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Plany-Voice": speaker } });
+        } catch (e) { /* fall through */ }
         const r = await env.AI.run(VOICE, { prompt: t, lang: "en" });
-        const audio = r && r.audio ? r.audio : r;
-        const bytes = typeof audio === "string" ? unb64(audio) : new Uint8Array(await new Response(audio).arrayBuffer());
-        return new Response(bytes, { headers: { ...cors, "Content-Type": "audio/mpeg", "Cache-Control": "no-store" } });
+        const bytes = await toBytes(r && r.audio ? r.audio : r);
+        return new Response(bytes, { headers: { ...cors, "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Plany-Voice": "melotts" } });
       }
 
       return json({ error: "not found" }, 404);
@@ -147,6 +158,14 @@ function cleanHeard(t) {
   // Whisper's classic hallucinations on silence
   if (/^(thanks? (you )?for watching|thank you\.?|you|bye\.?|\.+|subtitles by.*)$/i.test(t)) return "";
   return t;
+}
+async function toBytes(a) {
+  if (!a) return new Uint8Array(0);
+  if (typeof a === "string") return unb64(a);
+  if (a instanceof Uint8Array) return a;
+  if (a instanceof ArrayBuffer) return new Uint8Array(a);
+  if (a.audio) return toBytes(a.audio);
+  return new Uint8Array(await new Response(a).arrayBuffer());
 }
 function b64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }

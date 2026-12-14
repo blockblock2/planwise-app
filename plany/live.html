@@ -107,6 +107,11 @@
   .typed input:focus{border-color:var(--coral)}
   .typed button{background:var(--card);border:1px solid var(--line);color:var(--bone-dim);border-radius:10px;padding:0 14px;cursor:pointer;font-family:var(--body);font-size:13px}
   .typed button:hover{color:var(--coral);border-color:var(--coral)}
+  .vpick{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--bone-dim);border:1px solid var(--line);border-radius:99px;padding:3px 4px 3px 11px}
+  .vpick[hidden]{display:none}
+  .vpick select{background:transparent;border:0;color:var(--bone);font:inherit;font-weight:600;outline:none;cursor:pointer;padding:3px 2px}
+  .vpick select option{background:var(--card);color:var(--bone)}
+  .vpick:focus-within{border-color:var(--coral)}
   .note{font-size:11.5px;color:var(--bone-faint);margin:12px 0 0;line-height:1.6}
   .note a{color:var(--bone-dim)}
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}.caret{display:none}}
@@ -119,6 +124,23 @@
     <span class="mark"><img src="data:image/png;base64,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" alt="" width="32" height="32"></span>
     <div class="brand">Plan<em>y</em> <span>Live</span></div>
     <div class="spacer"></div>
+    <label class="vpick" id="vpick" hidden title="Plany's voice — pick one and it'll say hi">
+      <span>Voice</span>
+      <select id="voice">
+        <option value="thalia">Thalia · bright</option>
+        <option value="luna">Luna · friendly</option>
+        <option value="andromeda">Andromeda · calm</option>
+        <option value="helena">Helena · warm</option>
+        <option value="asteria">Asteria · clear</option>
+        <option value="athena">Athena · confident</option>
+        <option value="apollo">Apollo · easygoing</option>
+        <option value="arcas">Arcas · smooth</option>
+        <option value="orion">Orion · steady</option>
+        <option value="zeus">Zeus · deep</option>
+        <option value="hermes">Hermes · upbeat</option>
+        <option value="draco">Draco · British</option>
+      </select>
+    </label>
     <a class="ghost-link" href="../plany.html">Plany ↗</a>
     <a class="ghost-link" href="../planwise.html">PlanWise ↗</a>
   </header>
@@ -193,7 +215,8 @@ const state = {
   where:"", anchor:null,          // {lat,lng}
   results:[], idx:0,
   pending:null,                   // {type:'open'|'tesla'|'add', place}
-  listening:false, busy:false, voiceOn:true
+  listening:false, busy:false, voiceOn:true,
+  voice:(function(){ try{ return localStorage.getItem("plany_voice") || "thalia"; }catch{ return "thalia"; } })()
 };
 
 const $ = id => document.getElementById(id);
@@ -285,7 +308,7 @@ async function speak(text, done){
   if(aiOn && aiVoiceOk){
     let blob = null;
     try{
-      const r = await fetchT(AI + "/say", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ text: plain }) }, 12000);
+      const r = await fetchT(AI + "/say", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ text: plain, voice: state.voice }) }, 12000);
       if(r.ok) blob = await r.blob(); else aiVoiceOk = false;
     }catch{ aiVoiceOk = false; }
     if(mine !== speakSeq) return;                 // something newer is already talking
@@ -914,6 +937,15 @@ async function boot(){
       : SR
         ? "Plany's AI is offline right now, so it's on simple mode. Plany asks before it opens or sends anything."
         : "Plany's AI is offline and this browser has no speech recognition. Typing still works.";
+  if(aiOn){
+    const sel = $("voice"); $("vpick").hidden = false;
+    if([...sel.options].some(o => o.value === state.voice)) sel.value = state.voice;
+    sel.addEventListener("change", () => {
+      state.voice = sel.value; try{ localStorage.setItem("plany_voice", sel.value); }catch{}
+      aiVoiceOk = true;
+      speak(pick(["Hey, it's Plany. This is how I sound now.", "Okay, new voice. Better?", "This is me now. Where are we going?"]));
+    });
+  }
   if(aiOn) $hint.textContent = "Try: “what's fun to do tonight?” or “I'm starving”";
 
   const s = LS.get(SESSION_KEY);
