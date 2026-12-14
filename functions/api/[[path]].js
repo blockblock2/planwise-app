@@ -64,7 +64,7 @@ export async function onRequest({ request: req, env }) {
     const pathname = new URL(req.url).pathname.replace(/^\/api/, "") || "/";
     try {
       if (pathname === "/" || pathname === "/ping") return json({ ok: true, plany: "listening" });
-      if (req.method !== "POST") return json({ error: "POST only" }, 405);
+      if (req.method !== "POST" && pathname !== "/say") return json({ error: "POST only" }, 405);
 
       if (pathname === "/hear") {
         const buf = new Uint8Array(await req.arrayBuffer());
@@ -98,20 +98,24 @@ export async function onRequest({ request: req, env }) {
       }
 
       if (pathname === "/say") {
-        const { text, voice } = await req.json();
+        // GET /say?t=…&v=…  lets an <audio> tag play while the audio is still being made,
+        // and lets the browser keep repeated lines ("Hang on, looking…") so they're instant.
+        let text, voice;
+        if (req.method === "GET") { const q = new URL(req.url).searchParams; text = q.get("t"); voice = q.get("v"); }
+        else ({ text, voice } = await req.json());
         const t = String(text || "").replace(/<[^>]+>/g, "").slice(0, 600).trim();
         if (!t) return json({ error: "no text" }, 400);
         const speaker = VOICES.includes(voice) ? voice : DEFAULT_VOICE;
-        // Aura-2 sounds human (natural pacing and breaths). If today's free allowance runs out,
-        // drop to MeloTTS so Plany never goes silent.
+        const head = v => ({ ...cors, "Content-Type": "audio/mpeg", "X-Plany-Voice": v,
+          "Cache-Control": req.method === "GET" ? "public, max-age=604800" : "no-store" });
+        // Aura-2 sounds human. If today's free allowance runs out, MeloTTS takes over so Plany never goes silent.
         try {
           const audio = await env.AI.run(VOICE_HQ, { text: t, speaker, encoding: "mp3" });
-          const bytes = await toBytes(audio);
-          if (bytes.length > 200) return new Response(bytes, { headers: { ...cors, "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Plany-Voice": speaker } });
+          const body = audio instanceof ReadableStream ? audio : await toBytes(audio);
+          if (body instanceof ReadableStream || body.length > 200) return new Response(body, { headers: head(speaker) });
         } catch (e) { /* fall through */ }
         const r = await env.AI.run(VOICE, { prompt: t, lang: "en" });
-        const bytes = await toBytes(r && r.audio ? r.audio : r);
-        return new Response(bytes, { headers: { ...cors, "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Plany-Voice": "melotts" } });
+        return new Response(await toBytes(r && r.audio ? r.audio : r), { headers: head("melotts") });
       }
 
       return json({ error: "not found" }, 404);
@@ -123,7 +127,7 @@ export async function onRequest({ request: req, env }) {
 
 async function brain(env, model, messages) {
   const r = await env.AI.run(model, {
-    messages, max_tokens: 220, temperature: 0.7,
+    messages, max_tokens: 170, temperature: 0.7,
     response_format: { type: "json_schema", json_schema: SCHEMA }
   });
   let o = r && r.response;
