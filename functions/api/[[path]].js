@@ -1,7 +1,8 @@
-// plany-ai — Plany Live's ears, brain and voice. Workers AI free tier, no keys, no card.
-//   POST /hear   body: raw audio (webm/ogg/mp4/wav)        -> { text }
-//   POST /think  body: { history:[{role,content}], context } -> { say, action:{type,what,where} }
-//   POST /say    body: { text }                             -> audio/mpeg
+// Plany Live's ears, brain and voice — Pages Function on plany-live.pages.dev/api/*.
+// Workers AI free tier, no keys, no card. AI binding comes from wrangler.toml.
+//   POST /api/hear   body: raw audio (webm/ogg/mp4/wav)        -> { text }
+//   POST /api/think  body: { history:[{role,content}], context } -> { say, action:{type,what,where} }
+//   POST /api/say    body: { text }                             -> audio/mpeg
 
 const BRAIN = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const BRAIN_FALLBACK = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -9,7 +10,7 @@ const EARS = "@cf/openai/whisper-large-v3-turbo";
 const VOICE = "@cf/myshell-ai/melotts";
 
 // Only Plany's own pages (and the BananaPeel app window) may spend the free quota.
-const OK_ORIGINS = [/^https:\/\/blockblock2\.github\.io$/, /^null$/, /^file:\/\//, /^app:\/\//, /^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
+const OK_ORIGINS = [/^https:\/\/([a-z0-9-]+\.)?plany-live\.pages\.dev$/, /^https:\/\/blockblock2\.github\.io$/, /^null$/, /^file:\/\//, /^app:\/\//, /^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
 
 const PERSONA = `You are Plany, the voice in "Plany Live" — PlanWise's cousin. You help a family find places to go on their trip and you talk out loud.
 Personality: warm but blunt, opinionated, a little funny, never gushing. You have taste and you say what you'd pick.
@@ -42,8 +43,8 @@ const SCHEMA = {
   required: ["say", "action"]
 };
 
-export default {
-  async fetch(req, env) {
+export async function onRequest({ request: req, env }) {
+  {
     const origin = req.headers.get("Origin") || "";
     const allowed = !origin || OK_ORIGINS.some(r => r.test(origin));
     const cors = {
@@ -56,7 +57,7 @@ export default {
     const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
     if (!allowed) return json({ error: "origin not allowed" }, 403);
 
-    const { pathname } = new URL(req.url);
+    const pathname = new URL(req.url).pathname.replace(/^\/api/, "") || "/";
     try {
       if (pathname === "/" || pathname === "/ping") return json({ ok: true, plany: "listening" });
       if (req.method !== "POST") return json({ error: "POST only" }, 405);
@@ -107,7 +108,7 @@ export default {
       return json({ error: String(e && e.message || e) }, 500);
     }
   }
-};
+}
 
 async function brain(env, model, messages) {
   const r = await env.AI.run(model, {

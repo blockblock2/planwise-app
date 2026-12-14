@@ -161,8 +161,9 @@
 
 const DB = "https://planwise-73ada-default-rtdb.firebaseio.com";
 const PROXY = "https://planer.acute-percent5v.workers.dev";
-// Plany's ears (Whisper), brain (Llama) and voice — Cloudflare Workers AI, free tier. Source: planwise-app/worker
-const AI = "https://plany-ai.acute-percent5v.workers.dev";
+// Plany's ears (Whisper), brain (Llama) and voice — Workers AI via Pages Functions, free tier.
+// Source: planwise-app/functions/api. Same origin on plany-live.pages.dev; everywhere else calls over.
+const AI = /(^|\.)plany-live\.pages\.dev$/.test(location.hostname) ? "/api" : "https://plany-live.pages.dev/api";
 let aiOn = false, aiVoiceOk = true, aiFails = 0;
 async function fetchT(url, opts, ms){
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms || 15000);
