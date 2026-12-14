@@ -93,6 +93,11 @@
   body.listening .mic{background:var(--jade)}
   @keyframes ping{0%{transform:scale(.9);opacity:.8}100%{transform:scale(1.45);opacity:0}}
   body.speaking .mic{background:var(--card-2);color:var(--coral)}
+  .mic{--lvl:0;transition:transform .15s,box-shadow .08s linear}
+  body.listening .mic{box-shadow:0 0 0 calc(4px + var(--lvl) * 26px) color-mix(in srgb,var(--jade) 22%,transparent)}
+  body.thinking .mic .ring{opacity:.7;border-color:var(--bone-faint);border-top-color:var(--coral);animation:spin .8s linear infinite;transform:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  body.thinking .status{color:var(--coral)}
   .hintrow{flex:1;min-width:0}
   .status{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--bone-faint);margin:0 0 4px}
   body.listening .status{color:var(--jade)}
@@ -156,6 +161,13 @@
 
 const DB = "https://planwise-73ada-default-rtdb.firebaseio.com";
 const PROXY = "https://planer.acute-percent5v.workers.dev";
+// Plany's ears (Whisper), brain (Llama) and voice — Cloudflare Workers AI, free tier. Source: planwise-app/worker
+const AI = "https://plany-ai.acute-percent5v.workers.dev";
+let aiOn = false, aiVoiceOk = true, aiFails = 0;
+async function fetchT(url, opts, ms){
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), ms || 15000);
+  try{ return await fetch(url, Object.assign({}, opts, { signal: c.signal })); } finally{ clearTimeout(t); }
+}
 const SESSION_KEY = "planwise_session";
 const CATS = ["Eat & drink","Sights","Neighborhoods","Day trips","Nightlife","Where to stay"];
 
@@ -241,18 +253,50 @@ function bestVoice(){
   const nice = en.find(v => /Samantha|Daniel|Serena|Google UK English Male|Google US English/i.test(v.name));
   return nice || en[0] || null;
 }
-function speak(text, done){
-  if(!window.speechSynthesis || !state.voiceOn){ if(done) done(); return; }
+let voiceAudio = null, speakSeq = 0;
+function stopVoice(){
+  try{ window.speechSynthesis && speechSynthesis.cancel(); }catch{}
+  if(voiceAudio){ try{ voiceAudio.pause(); }catch{} voiceAudio = null; }
+}
+const plainText = h => { const d = document.createElement("div"); d.innerHTML = String(h); return (d.textContent||"").trim(); };
+function browserSpeak(text, finish){
+  if(!window.speechSynthesis){ finish(); return; }
   try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(strip(text));
+    const u = new SpeechSynthesisUtterance(text);
     const v = bestVoice(); if(v) u.voice = v;
     u.rate = 1.04; u.pitch = 1;
-    document.body.classList.add("speaking");
-    setStatus("Talking");
-    u.onend = u.onerror = () => { document.body.classList.remove("speaking"); if(done) done(); };
+    u.onend = u.onerror = finish;
     speechSynthesis.speak(u);
-  } catch { if(done) done(); }
+  } catch { finish(); }
+}
+async function speak(text, done){
+  const mine = ++speakSeq;
+  let fired = false;
+  const finish = () => { if(fired) return; fired = true;
+    if(mine === speakSeq) document.body.classList.remove("speaking");
+    if(mine === speakSeq && done) done(); };
+  if(!state.voiceOn){ finish(); return; }
+  const plain = plainText(text);
+  if(!plain){ finish(); return; }
+  stopVoice();
+  document.body.classList.add("speaking");
+  setStatus("Talking");
+  if(aiOn && aiVoiceOk){
+    let blob = null;
+    try{
+      const r = await fetchT(AI + "/say", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ text: plain }) }, 12000);
+      if(r.ok) blob = await r.blob(); else aiVoiceOk = false;
+    }catch{ aiVoiceOk = false; }
+    if(mine !== speakSeq) return;                 // something newer is already talking
+    if(blob && blob.size > 200){
+      const url = URL.createObjectURL(blob);
+      const a = new Audio(url); voiceAudio = a;
+      a.onended = a.onerror = () => { URL.revokeObjectURL(url); if(voiceAudio === a) voiceAudio = null; finish(); };
+      try{ await a.play(); return; }
+      catch{ URL.revokeObjectURL(url); voiceAudio = null; }   // autoplay blocked before first tap
+    }
+  }
+  browserSpeak(plain, finish);
 }
 
 /* ---------------- transcript ---------------- */
@@ -271,15 +315,16 @@ function youSaid(text, interim){
 }
 function clearInterim(){ const b = $talk.querySelector(".bub.you.interim"); if(b) b.remove(); }
 
-let typer = null;
+let typer = null, typing = null;
 function planySays(html, opts){
   opts = opts || {};
-  if(typer){ clearInterval(typer); typer = null; }
+  if(typer){ clearInterval(typer); typer = null; if(typing){ typing.p.innerHTML = typing.html; } }
   const wrap = document.createElement("div");
   wrap.className = "bub me";
   wrap.innerHTML = "<p></p>";
   $talk.appendChild(wrap);
   const p = wrap.querySelector("p");
+  typing = { p, html };
   const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if(reduce){ p.innerHTML = html; scroll(); }
   else {
@@ -365,12 +410,12 @@ function mapsUrl(p){
 }
 
 /* ---------------- actions (only ever after a yes) ---------------- */
-function openInMaps(p){
+function openInMaps(p, line){
   window.open(mapsUrl(p), "_blank", "noopener");
-  planySays(fill(pick(VOICE.opened), { name: esc(p.title) }));
+  planySays(line ? esc(line) : fill(pick(VOICE.opened), { name: esc(p.title) }), { then: listenAgain });
   markDone("open");
 }
-async function sendToTesla(p){
+async function sendToTesla(p, line){
   // Send to car = the OS share sheet. No car maker exposes a public URL scheme for this;
   // Tesla's Fleet API needs OAuth, a registered app and a verified domain. But every car app
   // (Tesla included) registers as a share target with "send to vehicle" built in, so handing
@@ -379,7 +424,7 @@ async function sendToTesla(p){
   if(navigator.share){
     try{
       await navigator.share({ title: p.title, text, url: gmapsUrl(p) });
-      planySays(fill(pick(VOICE.tesla), { name: esc(p.title) }));
+      planySays(line ? esc(line) : fill(pick(VOICE.tesla), { name: esc(p.title) }), { then: listenAgain });
       markDone("tesla");
       return;
     }catch(e){
@@ -390,7 +435,7 @@ async function sendToTesla(p){
   planySays(pick(VOICE.teslaNo));
   markDone("tesla");
 }
-async function addToBoard(p){
+async function addToBoard(p, line){
   if(!state.user || !state.tripId){ planySays(pick(VOICE.noTrip)); return; }
   const nk = norm(p.title);
   if(state.planTitles.has(nk)){ planySays(fill(pick(VOICE.dupe), { name: esc(p.title) })); return; }
@@ -410,7 +455,7 @@ async function addToBoard(p){
   try{
     await fbPush("plans/"+state.tripId, plan);
     state.planTitles.add(nk);
-    planySays(fill(pick(VOICE.added), { name: esc(p.title), trip: esc(state.trip.name||"the"), day: esc(state.day) }));
+    planySays(line ? esc(line) : fill(pick(VOICE.added), { name: esc(p.title), trip: esc(state.trip.name||"the"), day: esc(state.day) }), { then: listenAgain });
     markDone("add");
   }catch{ planySays(pick(VOICE.error)); }
 }
@@ -513,9 +558,13 @@ function resolveWhere(w){
 /* ---------------- turn handling ---------------- */
 async function handle(text){
   if(state.busy) return;
-  youSaid(text);
   const t = String(text||"").trim();
   if(!t) return;
+  youSaid(t);
+  if(aiOn) return aiHandle(t);
+  return legacyHandle(t);
+}
+async function legacyHandle(t){
 
   // answering a question Plany asked
   if(state.pending){
@@ -553,21 +602,25 @@ async function handle(text){
   await search(q.what, where);
 }
 
+async function findPlaces(what, where){
+  state.lastWhat = what;
+  if(where !== state.where){ state.where = where; state.anchor = null; renderCtx(); }
+  const url = PROXY.replace(/\/+$/,"") + "?dest=" + encodeURIComponent(where) + "&q=" + encodeURIComponent(what);
+  const [anchor, data] = await Promise.all([ state.anchor ? Promise.resolve(state.anchor) : geocode(where), fetch(url).then(r => r.json()) ]);
+  if(data.error) throw new Error(data.error);
+  if(anchor && anchor.country) useMiles = ["us","gb","lr","mm"].includes(anchor.country);
+  const places = (data.results||[]).filter(p => p && p.title);
+  places.forEach(p => { p.km = (anchor && p.lat!=null && p.lng!=null) ? haversineKm(anchor.lat,anchor.lng,p.lat,p.lng) : null; });
+  places.sort((a,b)=> planyScore(b)-planyScore(a));
+  state.results = places; state.idx = 0;
+  return places;
+}
 async function search(what, where){
-  state.busy = true; state.lastWhat = what; state.where = where;
+  state.busy = true;
   setStatus("Looking");
   planySays(pick(VOICE.thinking));
   try{
-    const url = PROXY.replace(/\/+$/,"") + "?dest=" + encodeURIComponent(where) + "&q=" + encodeURIComponent(what);
-    const anchor = state.anchor || await geocode(where);
-    const data = await (await fetch(url)).json();
-    if(data.error) throw new Error(data.error);
-    if(anchor && anchor.country) useMiles = ["us","gb","lr","mm"].includes(anchor.country);
-
-    const places = (data.results||[]).filter(p => p && p.title);
-    places.forEach(p => { p.km = (anchor && p.lat!=null && p.lng!=null) ? haversineKm(anchor.lat,anchor.lng,p.lat,p.lng) : null; });
-    places.sort((a,b)=> planyScore(b)-planyScore(a));
-    state.results = places; state.idx = 0;
+    const places = await findPlaces(what, where);
 
     if(!places.length){
       planySays(fill(pick(VOICE.none), { what:esc(what), where:esc(where) }), { then: listenAgain });
@@ -579,7 +632,7 @@ async function search(what, where){
   }finally{ state.busy = false; }
 }
 
-function offer(p, bankOverride){
+function offer(p, bankOverride, cardShown){
   const vars = { name:esc(p.title), rating:p.rating!=null?p.rating.toFixed(1):"—",
                  reviews:commas(p.reviews||0), dist:fmtDist(p.km), where:esc(state.where) };
   let bank = bankOverride;
@@ -589,7 +642,7 @@ function offer(p, bankOverride){
     else bank = VOICE.meh;
   }
   planySays(fill(pick(bank), vars), { then: listenAgain });
-  showCard(p);
+  if(!cardShown) showCard(p);
   state.pending = { place: p };     // <- nothing happens until you answer this
   state.pendingKind = "open";
 }
@@ -603,7 +656,186 @@ function nextResult(){
   offer(state.results[state.idx], VOICE.next);
 }
 
-/* ---------------- listening ---------------- */
+/* ---------------- the AI brain ---------------- */
+const convoHist = [];
+function describePlace(p){
+  return [p.title,
+    p.rating!=null ? p.rating.toFixed(1)+" stars from "+commas(p.reviews||0)+" reviews" : "no rating yet",
+    p.km!=null ? fmtDist(p.km)+" away" : null, p.type, p.price, p.address].filter(Boolean).join(", ");
+}
+function ctxNow(){
+  const p = state.results[state.idx];
+  return {
+    user: state.user ? state.user.displayName : "", trip: state.trip ? state.trip.name : "",
+    where: state.where || "", place: p ? describePlace(p) : "",
+    left: p ? Math.max(0, state.results.length - state.idx - 1) : null,
+    canAdd: !!state.tripId,
+    time: new Date().toLocaleString([], { weekday:"long", hour:"numeric", minute:"2-digit" })
+  };
+}
+async function think(){
+  const r = await fetchT(AI + "/think", { method:"POST", headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ history: convoHist.slice(-16), context: ctxNow() }) }, 25000);
+  const j = await r.json();
+  if(!r.ok || j.error || !j.action) throw new Error(j.error || "no answer");
+  convoHist.push({ role:"assistant", content: JSON.stringify({ say:j.say, action:j.action }) });
+  aiFails = 0;
+  return j;
+}
+const thinking = on => document.body.classList.toggle("thinking", !!on);
+// Tell the brain what the app just did, then let it say it in its own words.
+async function report(note){
+  convoHist.push({ role:"user", content: "[app] " + note });
+  const r = await think();
+  return r.say;
+}
+async function offerAI(p, note){
+  showCard(p);
+  state.pending = { place: p }; state.pendingKind = "open";
+  let say;
+  try{ say = await report(note + " Now on screen: " + describePlace(p) + ". Offer it in your own words and ask if they want it opened."); }
+  catch{ say = null; }
+  if(say) planySays(esc(say), { then: listenAgain });
+  else offer(p, null, true);
+}
+async function aiHandle(t){
+  convoHist.push({ role:"user", content: t });
+  state.busy = true; thinking(true); setStatus("Thinking");
+  let r;
+  try{ r = await think(); }
+  catch{
+    convoHist.pop();
+    thinking(false); state.busy = false;
+    if(++aiFails >= 2) aiOn = false;          // brain's down — the old rules take over
+    return legacyHandle(t);
+  }
+  const a = r.action || { type:"none" };
+  const p = state.results[state.idx];
+  try{
+    if(a.type === "search"){
+      const where = resolveWhere(a.where) || state.where;
+      if(!a.what || !where){ planySays(esc(r.say) || pick(VOICE.nowhere), { then: listenAgain }); return; }
+      if(r.say) planySays(esc(r.say));
+      setStatus("Looking");
+      let places;
+      try{ places = await findPlaces(a.what, where); }
+      catch{ planySays(esc(await report(`Searching for "${a.what}" near ${where} failed — the map service didn't answer.`).catch(()=>null) || pick(VOICE.error)), { then: listenAgain }); return; }
+      if(!places.length){
+        state.pending = null;
+        const say = await report(`Searched "${a.what}" near ${where}: found nothing at all. Say so honestly and suggest something similar to try.`).catch(()=>null);
+        planySays(say ? esc(say) : fill(pick(VOICE.none), { what:esc(a.what), where:esc(where) }), { then: listenAgain });
+        return;
+      }
+      await offerAI(places[0], `Searched "${a.what}" near ${where}: ${places.length} result${places.length>1?"s":""}.`);
+      return;
+    }
+    if(a.type === "next"){
+      if(!state.results.length || state.idx + 1 >= state.results.length){
+        state.pending = null;
+        planySays(esc(r.say) || pick(VOICE.noMore), { then: listenAgain });
+        return;
+      }
+      state.idx++;
+      await offerAI(state.results[state.idx], "They wanted a different one.");
+      return;
+    }
+    if((a.type === "open" || a.type === "car" || a.type === "add") && p){
+      state.pending = null;
+      if(a.type === "open") return openInMaps(p, r.say);
+      if(a.type === "car")  return sendToTesla(p, r.say);
+      return addToBoard(p, r.say);
+    }
+    planySays(esc(r.say) || pick(VOICE.huh), { then: listenAgain });
+  } finally { thinking(false); state.busy = false; }
+}
+
+/* ---------------- ears: real mic + Whisper (works in the app window too) ---------------- */
+// webkitSpeechRecognition only exists in Chrome/Safari tabs, and inside the app window it
+// silently never returns anything. Recording the mic ourselves and sending it to Whisper
+// works anywhere getUserMedia does.
+const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+let micStream = null, actx = null, analyser = null, recSession = null, convo = false;
+
+async function openMic(){
+  if(micStream && micStream.active) return;
+  micStream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  analyser = actx.createAnalyser(); analyser.fftSize = 1024;
+  actx.createMediaStreamSource(micStream).connect(analyser);
+}
+function micLevel(){
+  const b = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(b);
+  let s = 0; for(let i = 0; i < b.length; i++) s += b[i]*b[i];
+  return Math.sqrt(s / b.length);
+}
+function pickMime(){
+  for(const m of ["audio/webm;codecs=opus","audio/webm","audio/ogg;codecs=opus","audio/mp4"])
+    if(MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
+  return "";
+}
+// Records one thing you say. Starts when you start talking, stops ~1s after you stop.
+// Resolves to an audio Blob, or null if you never said anything.
+async function recordUtterance(){
+  await openMic();
+  if(actx.state === "suspended") await actx.resume();
+  const mime = pickMime();
+  const mr = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  const chunks = [];
+  mr.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+  return new Promise(resolve => {
+    const t0 = performance.now();
+    let heard = false, loudRun = 0, lastLoud = 0, floor = 0, floorN = 0, over = false;
+    const end = keep => {
+      if(over) return; over = true;
+      clearInterval(iv); $mic.style.setProperty("--lvl", 0); recSession = null;
+      mr.onstop = () => resolve(keep && heard ? new Blob(chunks, { type: mr.mimeType || mime || "audio/webm" }) : null);
+      try{ mr.stop(); }catch{ resolve(null); }
+    };
+    recSession = { send: () => end(true), cancel: () => end(false) };
+    mr.start(200);
+    const iv = setInterval(() => {
+      const now = performance.now() - t0, L = micLevel();
+      $mic.style.setProperty("--lvl", Math.min(1, L / 0.12).toFixed(3));
+      if(now < 350){ floor += L; floorN++; return; }               // learn the room's noise
+      const thr = Math.max(0.018, (floor / Math.max(1, floorN)) * 2.6);
+      if(L > thr){ loudRun++; lastLoud = now; if(loudRun >= 3 && !heard){ heard = true; setStatus("Hearing you"); } }
+      else loudRun = 0;
+      if(heard && now - lastLoud > 1000) return end(true);       // you stopped talking
+      if(heard && now > 25000) return end(true);
+      if(!heard && now > 9000) return end(false);                 // nobody said anything
+    }, 50);
+  });
+}
+async function listenTurn(){
+  if(state.listening || state.busy) return;
+  stopVoice(); speakSeq++; document.body.classList.remove("speaking");
+  state.listening = true; document.body.classList.add("listening"); setStatus("Listening — just talk");
+  let blob = null;
+  try{ blob = await recordUtterance(); }
+  catch(e){
+    state.listening = false; document.body.classList.remove("listening"); convo = false;
+    planySays(pick(e && (e.name === "NotAllowedError" || e.name === "SecurityError") ? VOICE.micDenied : VOICE.micNo));
+    return;
+  }
+  state.listening = false; document.body.classList.remove("listening");
+  if(!blob){ convo = false; setStatus("Tap to talk"); return; }   // quiet = conversation paused
+  thinking(true); setStatus("Thinking"); youSaid("…", true);
+  let text = "";
+  try{
+    const r = await fetchT(AI + "/hear", { method:"POST", headers:{ "Content-Type": blob.type || "audio/webm" }, body: blob }, 20000);
+    const j = await r.json(); if(!r.ok || j.error) throw new Error(j.error);
+    text = String(j.text || "").trim();
+  }catch{
+    clearInterim(); thinking(false); convo = false;
+    planySays("My ears dropped out for a second. Say it again, or type it below.");
+    return;
+  }
+  clearInterim(); thinking(false);
+  if(!text){ planySays(pick(VOICE.huh), { then: listenAgain }); return; }
+  handle(text);
+}
+
+/* ---------------- listening (backup: browser speech recognition) ---------------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, wantListen = false;
 
@@ -643,9 +875,20 @@ function startListening(){
 }
 function stopListening(){ wantListen = false; try{ rec && rec.stop(); }catch{} }
 // after Plany finishes a sentence that ends in a question, open the mic again
-function listenAgain(){ if(SR && state.voiceOn) setTimeout(() => startListening(), 220); }
+function listenAgain(){
+  if(!state.voiceOn) return;
+  if(aiOn && canRecord){ if(convo) setTimeout(listenTurn, 250); return; }
+  if(SR) setTimeout(() => startListening(), 220);
+}
 
 $mic.addEventListener("click", () => {
+  if(aiOn && canRecord){
+    if(state.listening){ convo = false; if(recSession) recSession.cancel(); setStatus("Tap to talk"); return; }
+    if(state.busy) return;
+    convo = true;                 // hands-free: Plany keeps listening after each reply until you go quiet
+    listenTurn();
+    return;
+  }
   if(state.listening){ stopListening(); return; }
   startListening();
 });
@@ -662,9 +905,15 @@ function renderCtx(){
   $ctx.innerHTML = bits.join("<span>·</span>");
 }
 async function boot(){
-  $note.innerHTML = SR
-    ? "Speech runs in your browser. Plany asks before it opens or sends anything."
-    : "This browser has no speech recognition (Firefox doesn't). Typing works exactly the same.";
+  try{ const r = await fetchT(AI + "/ping", {}, 5000); aiOn = r.ok && !!(await r.json()).ok; }catch{ aiOn = false; }
+  $note.innerHTML = aiOn && canRecord
+    ? "Tap the mic once and just talk — Plany keeps listening after each answer until you go quiet. It asks before it opens or sends anything."
+    : aiOn
+      ? "Plany's brain is on, but this window can't record audio. Typing works."
+      : SR
+        ? "Plany's AI is offline right now, so it's on simple mode. Plany asks before it opens or sends anything."
+        : "Plany's AI is offline and this browser has no speech recognition. Typing still works.";
+  if(aiOn) $hint.textContent = "Try: “what's fun to do tonight?” or “I'm starving”";
 
   const s = LS.get(SESSION_KEY);
   if(s && s.username){
@@ -692,7 +941,7 @@ async function boot(){
   const who = state.user ? state.user.displayName : null;
   if(who) planySays(fill(pick(VOICE.helloUser), { who:esc(who), trip:esc((state.trip&&state.trip.name)||"a trip") }));
   else planySays(pick(VOICE.hello));
-  if(state.where) $hint.textContent = "Try: “find me good coffee near " + state.where + "”";
+  if(state.where && !aiOn) $hint.textContent = "Try: “find me good coffee near " + state.where + "”";
 }
 boot();
 

@@ -1,7 +1,7 @@
 {
   "name": "planwise",
   "title": "PlanWise",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Plan trips with your family: PlanWise trip board, PlanwiseER destination ideas, Plany place finder and Plany Live, all in one app with one login.",
   "main": "home.html",
   "icon": "icon.png",
